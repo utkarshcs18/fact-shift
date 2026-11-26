@@ -1,48 +1,57 @@
 """
-clean it, create train / val / test splits, and persist to data/processed/.
+Download FEVER paper_dev, clean it, create train / val / test splits,
+and persist to data/processed/.
 """
 
 from __future__ import annotations
 
-import os
-import sys
+import urllib.request
 from pathlib import Path
 
 import pandas as pd
-from datasets import load_dataset
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+RAW_DIR = PROJECT_ROOT / "data" / "raw"
+RAW_FILE = RAW_DIR / "paper_dev.jsonl"
 OUTPUT_DIR = PROJECT_ROOT / "data" / "processed"
+FEVER_PAPER_DEV_URL = "https://fever.ai/download/fever/paper_dev.jsonl"
+
 LABEL_MAP = {"SUPPORTS": 0, "REFUTES": 1, "NOT ENOUGH INFO": 2}
 LABEL_NAMES = {v: k for k, v in LABEL_MAP.items()}
 
 
 def _download_fever() -> pd.DataFrame:
-    print("[preprocess] Downloading FEVER dataset from HuggingFace …")
-    ds = load_dataset("fever", "v1.0", split="paper_dev", trust_remote_code=True)
-    df = pd.DataFrame(ds)
-    print(f"[preprocess] Downloaded {len(df):,} rows.")
+    if not RAW_FILE.exists():
+        print(f"[preprocess] Downloading FEVER paper_dev from {FEVER_PAPER_DEV_URL} …")
+        RAW_DIR.mkdir(parents=True, exist_ok=True)
+        req = urllib.request.Request(
+            FEVER_PAPER_DEV_URL, headers={"User-Agent": "Mozilla/5.0"}
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp, open(RAW_FILE, "wb") as f:
+            f.write(resp.read())
+    else:
+        print(f"[preprocess] Using cached {RAW_FILE} …")
+
+    df = pd.read_json(RAW_FILE, lines=True)
+    print(f"[preprocess] Loaded {len(df):,} rows.")
     return df
 
 
 def _clean(df: pd.DataFrame) -> pd.DataFrame:
-    # The FEVER dataset has columns: id, label, claim, evidence_*
-    # We only need claim + label for classification training.
     keep_cols = ["claim", "label"]
     available = [c for c in keep_cols if c in df.columns]
     df = df[available].copy()
 
     # Drop rows with missing claim or label
-    df.dropna(subset=available, inplace=True)
+    df = df.dropna(subset=available)
 
     # Normalise label strings → ints
     df["label_id"] = df["label"].map(LABEL_MAP)
-    df.dropna(subset=["label_id"], inplace=True)
+    df = df.dropna(subset=["label_id"])
     df["label_id"] = df["label_id"].astype(int)
 
     # Drop duplicate claims
-    df.drop_duplicates(subset=["claim"], inplace=True)
-    df.reset_index(drop=True, inplace=True)
+    df = df.drop_duplicates(subset=["claim"]).reset_index(drop=True)
 
     print(f"[preprocess] After cleaning: {len(df):,} rows.")
     return df
