@@ -4,7 +4,6 @@ Saves the model to models/distilbert_fact_sift/ using HuggingFace Trainer.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import numpy as np
@@ -84,7 +83,7 @@ def main() -> None:
 
     training_args = TrainingArguments(
         output_dir=str(OUTPUT_DIR),
-        evaluation_strategy="epoch",
+        eval_strategy="epoch",
         save_strategy="epoch",
         learning_rate=2e-5,
         per_device_train_batch_size=32,
@@ -103,7 +102,7 @@ def main() -> None:
         args=training_args,
         train_dataset=train_ds,
         eval_dataset=val_ds,
-        tokenizer=tokenizer,
+        processing_class=tokenizer,
         compute_metrics=compute_metrics,
     )
 
