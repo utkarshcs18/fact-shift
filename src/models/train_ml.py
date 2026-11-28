@@ -5,7 +5,6 @@ models/fact_sift_ml.joblib.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import joblib
@@ -47,10 +46,8 @@ def build_pipeline() -> Pipeline:
                 "clf",
                 LogisticRegression(
                     max_iter=1000,
-                    C=1.0,
+                    alpha=1.0,
                     solver="lbfgs",
-                    multi_class="multinomial",
-                    n_jobs=-1,
                 ),
             ),
         ]
@@ -75,7 +72,11 @@ def main() -> None:
     print(f"[train_ml] Validation accuracy: {acc:.4f}")
     print(
         classification_report(
-            y_val, y_pred, target_names=list(LABEL_NAMES.values())
+            y_val,
+            y_pred,
+            labels=[0, 1, 2],
+            target_names=list(LABEL_NAMES.values()),
+            zero_division=0,
         )
     )
 
