@@ -42,8 +42,16 @@ def _print_report(name: str, y_true, y_pred) -> None:
     print(f"{'=' * 60}")
     print(f"  Accuracy : {acc:.4f}")
     print(f"  Macro-F1 : {f1:.4f}\n")
-    print(classification_report(y_true, y_pred, target_names=LABEL_NAMES))
-    cm = confusion_matrix(y_true, y_pred)
+    print(
+        classification_report(
+            y_true,
+            y_pred,
+            labels=[0, 1, 2],
+            target_names=LABEL_NAMES,
+            zero_division=0,
+        )
+    )
+    cm = confusion_matrix(y_true, y_pred, labels=[0, 1, 2])
     print("Confusion Matrix:")
     print(pd.DataFrame(cm, index=LABEL_NAMES, columns=LABEL_NAMES))
     print()
