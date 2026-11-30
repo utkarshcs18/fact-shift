@@ -1,12 +1,12 @@
 """
-test_schemas.py – Unit tests for Pydantic models in backend.schemas.
+test_schemas.py – Unit tests for Pydantic models in src.verification.schemas.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
-from backend.schemas import (
+from src.verification.schemas import (
     AnalysisResponse,
     ClaimRequest,
     EvidenceItem,
@@ -69,6 +69,6 @@ class TestHistoryItem:
             claim="Test",
             verdict="REFUTES",
             confidence=0.8,
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc),
         )
         assert item.verdict == "REFUTES"
