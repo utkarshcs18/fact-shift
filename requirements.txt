@@ -5,10 +5,8 @@ joblib
 datasets
 torch
 transformers
-fastapi
-uvicorn[standard]
+streamlit
 pydantic
 pytest
 python-dotenv
-httpx
 sentence-transformers

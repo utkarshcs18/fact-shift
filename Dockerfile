@@ -1,8 +1,8 @@
 # ============================================================
-# Fact-Sift  –  Multi-stage Dockerfile
+# Fact-Sift  –  Multi-stage Dockerfile (Streamlit)
 # ============================================================
 # Build:   docker build -t fact-sift .
-# Run:     docker run -p 8000:8000 fact-sift
+# Run:     docker run -p 8501:8501 fact-sift
 # ============================================================
 
 # ---- Stage 1: builder ----
@@ -25,11 +25,11 @@ WORKDIR /app
 COPY --from=builder /install /usr/local
 
 # Copy application code
-COPY backend/ ./backend/
+COPY app.py ./
 COPY src/ ./src/
 
-# Expose the API port
-EXPOSE 8000
+# Expose the Streamlit port
+EXPOSE 8501
 
-# Run the FastAPI server
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Run the Streamlit app
+CMD ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501"]
