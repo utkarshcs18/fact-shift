@@ -1,239 +1,170 @@
-# Fact-Shift
+# Fact-Sift
 
-**An evidence-based claim verification system built with classical ML and deep learning.**
+**An evidence-based claim verification system built with Python, scikit-learn, Hugging Face Transformers, and Streamlit.**
 
-Fact-Shift takes a factual claim (a headline, a social media post, a sentence), retrieves evidence, and returns a report: a verdict, the supporting or contradicting passages, source links, and an honest statement of uncertainty. If the evidence is missing or conflicting, it says **NOT ENOUGH EVIDENCE** instead of guessing.
+Fact-Sift takes a factual claim and classifies it as **`SUPPORTS`**, **`REFUTES`**, or **`NOT_ENOUGH_INFO`**. Depending on the selected mode in the Streamlit UI (`app.py`), it either runs a fast deterministic demo heuristic, a trained TF-IDF + Logistic Regression baseline, or a two-stage Retrieval + Natural Language Inference (NLI) pipeline over a provided evidence corpus.
 
-> **Status:** 🚧 In development. See the [Roadmap](#roadmap) for what is done and what is next.
+> **Project scope & honesty note:** This repository is a lightweight learning/portfolio implementation. No pre-trained `fact_sift_ml.joblib` or fine-tuned `distilbert_fact_sift/` weights are committed to git, and the data preprocessing script uses only a subset of the FEVER dataset (`paper_dev` split) rather than the full 185k-claim training corpus.
 
 ---
 
-## Why this project
+## Verification Modes & Models
 
-A classifier that only reads the wording of a claim cannot know whether the claim is true. Fact-Shift separates two problems:
+Fact-Sift separates **claim-only classification** from **evidence-based NLI verification**:
 
-1. **Claim classification** – what does a trained model predict from the text alone? (baseline)
-2. **Evidence-based verification** – does retrieved evidence support or refute the claim? (the real system)
+| Mode | Implementation | Max / Approx. Parameters | Uses Evidence Passages? | Status |
+|---|---|---|---|---|
+| **Demo (Heuristic)** | `src/verification/service.py` (`analyze_claim`) | 0 (rule-based + MD5 fallback) | Static template passages | Works out of the box |
+| **ML Baseline** | `src/models/train_ml.py` (`TfidfVectorizer` + `LogisticRegression`) | Up to **150,003** linear weights (50,000 features × 3 classes + 3 biases) | No (claim text only) | Requires running `train_ml.py` |
+| **DL Classifier** | `src/models/train_dl.py` (`distilbert-base-uncased`) | ~66M parameters (fine-tuned 3-class head) | No (claim text only) | Training & evaluation scripts only (not wired into `app.py`) |
+| **Retrieval + NLI** | `src/verification/retrieve.py` + `src/verification/verify.py` | TF-IDF (up to 30k vocab) or `all-MiniLM-L6-v2` (~22.7M) + `cross-encoder/nli-distilroberta-base` (~82M) | Yes (top-$k$ from sidebar corpus) | Works in `app.py` (downloads HF weights on first run) |
 
-The project compares both approaches with measured results.
+### 1. Demo (Heuristic) Mode
+- Checks the lowercased claim against small sets of hardcoded support and refute keywords (`_SUPPORT_KEYWORDS`, `_REFUTE_KEYWORDS`).
+- Falls back to a deterministic MD5 hash (`hash % 3`) when no keyword matches, returning canned evidence passages and template explanations.
+- Useful for testing the UI without downloading Hugging Face weights or training local models.
 
-## Features (planned)
+### 2. ML Baseline (`TF-IDF + Logistic Regression`)
+- **Vectorizer:** `TfidfVectorizer(max_features=50_000, ngram_range=(1, 2), sublinear_tf=True)`.
+- **Classifier:** `LogisticRegression(max_iter=1000, alpha=1.0, solver="lbfgs")` over 3 classes (`SUPPORTS`, `REFUTES`, `NOT ENOUGH INFO`).
+- **Parameter count:** At most $50{,}000 \times 3 + 3 = 150{,}003$ parameters in the linear layer (fewer if the training vocabulary has fewer than 50,000 1–2 grams).
+- **Limitation:** Because it only reads the claim string without retrieving external evidence, it can only learn surface phrasing patterns from the training split.
+- Saved to `models/fact_sift_ml.joblib`.
 
-- Claim input through a web UI and a REST API
-- ML baseline: TF-IDF + Logistic Regression
-- DL model: fine-tuned DistilBERT / BERT
-- Evidence retrieval with semantic ranking of passages
-- Natural Language Inference (NLI) to judge SUPPORTS / REFUTES / NOT ENOUGH INFO
-- Report with verdict, confidence, source URL and exact passage
-- Analysis history stored in PostgreSQL
-- Docker setup for reproducible deployment
+### 3. Fine-Tuned DistilBERT (`src/models/train_dl.py`)
+- **Base model:** `distilbert-base-uncased` (~66M parameters) with a 3-label sequence classification head (`num_labels=3`).
+- **Hyperparameters:** `max_length=128`, `learning_rate=2e-5`, `per_device_train_batch_size=32`, `per_device_eval_batch_size=64`, `num_train_epochs=3`, `weight_decay=0.01`, `eval_strategy="epoch"`, `metric_for_best_model="macro_f1"`, `fp16=torch.cuda.is_available()`.
+- Saved to `models/distilbert_fact_sift/`. Evaluated alongside the ML baseline via `src/models/evaluate.py`.
 
-## Architecture
+### 4. Retrieval + NLI Pipeline (`src/verification/`)
+- **Stage 1 — Retrieval (`retrieve.py`):**
+  - `tfidf`: `TfidfVectorizer(max_features=30_000, ngram_range=(1, 2), sublinear_tf=True)` + cosine similarity.
+  - `dense`: `SentenceTransformer("all-MiniLM-L6-v2")` (~22.7M parameters) + cosine similarity.
+- **Stage 2 — NLI Verification (`verify.py`):**
+  - Uses pre-trained `cross-encoder/nli-distilroberta-base` (~82M parameters, `max_length=512`) on each `(claim, passage)` pair.
+  - Maps model logits (`0=contradiction`, `1=entailment`, `2=neutral`) to `REFUTES`, `SUPPORTS`, `NOT_ENOUGH_INFO`.
+  - Aggregates passage-level verdicts by summing confidence scores per label and normalizing by total confidence.
+- **Evidence source in UI:** In `app.py`, retrieval runs over the text corpus entered in the sidebar (pre-filled with 5 sample passages), not a live web or Wikipedia index.
+
+---
+
+## Dataset & Preprocessing (`src/data/preprocess.py`)
+
+- **Source:** [FEVER v1.0](https://fever.ai) loaded via Hugging Face `datasets`:
+  ```python
+  load_dataset("fever", "v1.0", split="paper_dev")
+  ```
+- **What is used:** Only the `paper_dev` split is downloaded (not the full ~185k FEVER training set), keeping local preprocessing and CPU/small-GPU experiments fast.
+- **Cleaning steps:**
+  1. Keeps only `claim` and `label` columns.
+  2. Drops rows with missing `claim` or `label`.
+  3. Maps `SUPPORTS -> 0`, `REFUTES -> 1`, `NOT ENOUGH INFO -> 2` and drops any unmapped labels.
+  4. Drops duplicate `claim` strings.
+- **Splits:** Stratified split with `random_state=42`:
+  - **70%** `data/processed/train.csv`
+  - **15%** `data/processed/val.csv`
+  - **15%** `data/processed/test.csv`
+
+Raw and processed data files are not committed to this repository.
+
+---
+
+## Architecture & Project Structure
 
 ```
-React UI  ──►  FastAPI backend  ──►  Evidence retrieval ──►  Verification model
-                    │                                              │
-                    ▼                                              ▼
-               PostgreSQL                                  Report (verdict + evidence)
-          (history, sources, model versions)
+Streamlit UI (app.py)  ──►  Verification Service (src/verification/service.py)
+                                 ├── Demo heuristic
+                                 ├── ML Baseline (models/fact_sift_ml.joblib)
+                                 └── Retrieval (retrieve.py) + NLI (verify.py)
 ```
 
-| Layer | Technology |
-|---|---|
-| Language | Python 3.10+ |
-| Data | Pandas, NumPy |
-| ML | scikit-learn |
-| DL | PyTorch, Hugging Face Transformers |
-| API | FastAPI |
-| Frontend | React + Tailwind CSS |
-| Database | PostgreSQL |
-| Deployment | Docker |
-
-## Dataset
-
-**FEVER** (Fact Extraction and VERification) is the primary dataset: about 185k claims labelled `SUPPORTS`, `REFUTES` or `NOT ENOUGH INFO`, with Wikipedia evidence annotations.
-
-- Official page: https://fever.ai
-- Available through Hugging Face `datasets`
-
-Raw data is **not** committed to this repository. Run the download script (see below).
-
-## Project structure
-
 ```
-fact-shift/
-├── data/
-│   ├── raw/                # not tracked by git
-│   └── processed/
-├── notebooks/
-│   ├── 01_data_exploration.ipynb
-│   ├── 02_ml_baseline.ipynb
-│   └── 03_dl_experiments.ipynb
+fact-sift/
+├── app.py                        # Streamlit web UI
 ├── src/
-│   ├── data/preprocess.py
+│   ├── data/
+│   │   └── preprocess.py         # Downloads FEVER paper_dev, cleans & splits CSVs
 │   ├── models/
-│   │   ├── train_ml.py
-│   │   ├── train_dl.py
-│   │   └── evaluate.py
+│   │   ├── train_ml.py           # Trains TF-IDF + LogisticRegression baseline
+│   │   ├── train_dl.py           # Fine-tunes distilbert-base-uncased
+│   │   └── evaluate.py           # Evaluates ML & DL models on data/processed/test.csv
 │   └── verification/
-│       ├── retrieve.py
-│       └── verify.py
-├── backend/
-│   ├── main.py
-│   ├── schemas.py
-│   └── services.py
-├── frontend/
+│       ├── retrieve.py           # TfidfRetriever & DenseRetriever
+│       ├── verify.py             # NliVerifier (cross-encoder/nli-distilroberta-base)
+│       ├── schemas.py            # Pydantic models (ClaimRequest, AnalysisResponse, etc.)
+│       └── service.py            # Unified analyze_claim / analyze_claim_ml / analyze_claim_nli
 ├── tests/
-├── models/                 # saved models, not tracked by git
+│   ├── test_schemas.py
+│   └── test_service.py
 ├── requirements.txt
 ├── Dockerfile
-├── .gitignore
 └── README.md
 ```
 
-## Getting started
+---
 
-### 1. Clone and set up the environment
+## Getting Started
+
+### 1. Set up the environment
 
 ```bash
-git clone https://github.com/<your-username>/fact-shift.git
-cd fact-shift
-
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+# Windows:
+.venv\Scripts\activate
+# macOS / Linux:
+source .venv/bin/activate
 
 pip install -r requirements.txt
 ```
 
-`requirements.txt` (starting point):
-
-```
-pandas
-numpy
-scikit-learn
-joblib
-datasets
-torch
-transformers
-fastapi
-uvicorn
-pydantic
-pytest
-```
-
-### 2. Prepare the data
+### 2. Run the Streamlit UI
 
 ```bash
-python src/data/preprocess.py
+streamlit run app.py
 ```
 
-This downloads FEVER, cleans it, and writes train/validation/test splits to `data/processed/`. The same splits are used for both the ML and DL models so the comparison is fair.
+Open `http://localhost:8501` in your browser.
 
-### 3. Train the ML baseline
+### 3. (Optional) Prepare data, train, and evaluate models
 
 ```bash
-python src/models/train_ml.py
+# 1. Download FEVER paper_dev and create train/val/test CSVs in data/processed/
+python -m src.data.preprocess
+
+# 2. Train TF-IDF + Logistic Regression (saves models/fact_sift_ml.joblib)
+python -m src.models.train_ml
+
+# 3. Fine-tune DistilBERT (saves models/distilbert_fact_sift/; GPU recommended)
+python -m src.models.train_dl
+
+# 4. Evaluate available models on data/processed/test.csv
+python -m src.models.evaluate
 ```
 
-Trains TF-IDF + Logistic Regression and saves it to `models/fact_shift_ml.joblib`.
-
-### 4. Train the DL model
-
-```bash
-python src/models/train_dl.py
-```
-
-Fine-tunes DistilBERT on the same splits. A GPU is strongly recommended (Google Colab or Kaggle free tier works).
-
-### 5. Evaluate
-
-```bash
-python src/models/evaluate.py
-```
-
-Reports accuracy, macro-F1, per-class precision/recall and confusion matrices for both models.
-
-### 6. Run the API
-
-```bash
-uvicorn backend.main:app --reload
-```
-
-Open http://127.0.0.1:8000/docs for the interactive API docs.
-
-## API
-
-### `POST /analyze`
-
-**Request**
-
-```json
-{ "claim": "Example factual claim" }
-```
-
-**Response**
-
-```json
-{
-  "claim": "Example factual claim",
-  "verdict": "NOT_ENOUGH_EVIDENCE",
-  "confidence": 0.72,
-  "evidence": [
-    {
-      "source_title": "Example source",
-      "url": "https://example.com/article",
-      "stance": "neutral",
-      "passage": "Relevant passage from the source."
-    }
-  ],
-  "explanation": "The available evidence is insufficient.",
-  "model_version": "fact-shift-v1"
-}
-```
-
-> The values above are an illustrative schema, not a real prediction. In the running system, `confidence` comes from the model and every `evidence` item comes from a retrieved source.
-
-## Results
-
-Results will be filled in as experiments are completed.
-
-| Model | Accuracy | Macro-F1 | Notes |
-|---|---|---|---|
-| TF-IDF + Logistic Regression | _TBD_ | _TBD_ | Baseline |
-| DistilBERT (fine-tuned) | _TBD_ | _TBD_ | Same splits as baseline |
-| DistilBERT + retrieval + NLI | _TBD_ | _TBD_ | Full pipeline |
-
-Error analysis, confusion matrices and examples where the two models disagree will be added to `notebooks/` and summarized here.
-
-## Limitations
-
-- A model trained on a labelled dataset predicts that dataset's labels. It does not independently prove a claim is true.
-- FEVER is built on Wikipedia and historical claims, so performance on breaking news and other domains may be much lower.
-- Retrieved sources can be outdated, biased or conflicting. Fact-Shift reports conflicts instead of hiding them.
-- Confidence scores from neural networks can be miscalibrated and should not be read as probabilities of truth.
-- This is a learning and portfolio project, **not** a replacement for professional fact-checkers.
-
-## Responsible AI
-
-- The system can return **NOT_ENOUGH_EVIDENCE** rather than forcing a true/false answer.
-- Every verdict is traceable to a source URL and passage.
-- No fabricated sources or placeholder confidence values.
+---
 
 ## Testing
 
 ```bash
-pytest tests/
+pytest tests/ -v
 ```
+
+`tests/test_schemas.py` and `tests/test_service.py` cover the Pydantic schemas, demo-mode heuristics, and `TfidfRetriever` (12 tests).
+
+---
 
 ## Docker
 
 ```bash
-docker build -t fact-shift .
-docker run -p 8000:8000 fact-shift
+docker build -t fact-sift .
+docker run -p 8501:8501 fact-sift
 ```
 
-## Acknowledgements
+---
 
-- [FEVER](https://fever.ai) dataset and shared task
-- [Hugging Face](https://huggingface.co) Transformers and Datasets
-- [scikit-learn](https://scikit-learn.org)
+## Limitations
+
+- **Small training split:** `preprocess.py` uses FEVER `paper_dev` with a 70/15/15 split rather than the full FEVER training set.
+- **Claim-only baselines cannot fact-check:** Both the TF-IDF + Logistic Regression baseline and the fine-tuned DistilBERT classifier predict from claim wording alone without evidence retrieval.
+- **Local evidence corpus in UI:** Retrieval + NLI mode searches only the passages provided in the Streamlit sidebar, not the open web or a full Wikipedia dump.
+- **Miscalibrated confidence:** Softmax probabilities and heuristic scores should not be treated as calibrated probabilities of real-world truth.
